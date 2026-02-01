@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="id" class="h-full">
+ <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Sistem Keuangan Mahasiswa STIT Otista</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Menghapus element_sdk internal karena kita deploy mandiri, ganti dengan config manual -->
+  <style>
+    body { box-sizing: border-box; }
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+    * { font-family: 'Plus Jakarta Sans', sans-serif; }
+    .animate-slide-in { animation: slideIn 0.4s ease-out; }
+    @keyframes slideIn { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: translateY(0); } }
+    .status-badge { padding: 4px 12px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .status-lunas { background-color: #d1fae5; color: #065f46; }
+    .status-belum { background-color: #fee2e2; color: #991b1b; }
+    
+    /* Loading Spinner */
+    .loader { border: 4px solid #f3f3f3; border-radius: 50%; border-top: 4px solid #667eea; width: 30px; height: 30px; animation: spin 1s linear infinite; margin: 0 auto; }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+    @media print {
+      body * { visibility: hidden; }
+      #invoice-print, #invoice-print * { visibility: visible; }
+      #invoice-print { position: absolute; left: 0; top: 0; width: 210mm; height: 148mm; }
+      @page { size: A5 landscape; margin: 0; }
+    }
+  </style>
+ </head>
+ <body class="h-full w-full overflow-auto bg-slate-50">
+  <div id="app" class="w-full min-h-full"></div>
+  
+  <script>
+    // --- KONFIGURASI ---
+    // PASTE URL DEPLOYMENT APPS SCRIPT DI SINI
+    const API_URL = "https://script.google.com/macros/s/AKfycby9xf4GVn7kM9wK1w0Ex3E3yam-GYHUL7Bh5_Upvp3jqayRN7uDkPHy2D9LBeXZ28LOMA/exec"; 
+
+    const config = {
+      app_title: "Sistem Keuangan Mahasiswa",
+      institution_name: "STIT Otista Tangerang Selatan",
+      login_subtitle: "Silakan login untuk mengakses sistem",
+      primary_color: "#667eea",
+      secondary_color: "#764ba2",
+      background_color: "#f8fafc",
+      text_color: "#1e293b",
+      card_color: "#ffffff"
+    };
+
+    // State Aplikasi
+    let appData = {
+      mahasiswa: [],
+      tagihan: [],
+      pembayaran: []
+    };
+    
+    let currentUser = null;
+    let currentRole = null;
+    let isLoading = false;
+
+    // --- UTILITY FUNCTIONS ---
+    function formatRupiah(amount) {
+      return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(amount);
+    }
+
+    function formatTanggal(dateStr) {
+      if(!dateStr) return "-";
+      const date = new Date(dateStr);
+      return new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'long', year: 'numeric' }).format(date);
+    }
+
+    function showToast(message, type = 'success') {
+      const toast = document.createElement('div');
+      toast.className = `fixed top-4 right-4 px-6 py-3 rounded-lg text-white font-medium animate-slide-in z-50 ${type === 'success' ? 'bg-green-500' : 'bg-red-500'}`;
+      toast.textContent = message;
+      document.body.appendChild(toast);
+      setTimeout(() => toast.remove(), 3000);
+    }
+
+    function setLoading(loading) {
+      isLoading = loading;
+      const btn = document.querySelector('button[type="submit"]');
+      if(btn) {
+        btn.disabled = loading;
+        btn.innerHTML = loading ? '<div class="loader"></div>' : btn.dataset.originalText || btn.textContent;
+        if(!btn.dataset.originalText) btn.dataset.originalText = btn.textContent;
+      }
+    }
+
+    // --- API CALLS ---
+    async function fetchAppData() {
+      try {
+        const response = await fetch(`${API_URL}?action=getData`);
+        const result = await response.json();
+        if (result.status === 'success') {
+          appData = result.data;
+          // Pastikan tipe data angka benar
+          appData.tagihan.forEach(t => t.jumlah = Number(t.jumlah));
+          appData.pembayaran.forEach(p => p.jumlah = Number(p.jumlah));
+          render();
+        }
+      } catch (error) {
+        console.error("Gagal mengambil data:", error);
+        showToast("Gagal memuat data dari server", "error");
+      }
+    }
+
+    async function sendPaymentData(payload) {
+      try {
+        const response = await fetch(API_URL, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'addPayment', payload: payload })
+        });
+        const result = await response.json();
+        return result;
+      } catch (error) {
+        console.error("Error:", error);
+        throw error;
+      }
+    }
+
+    // --- RENDER FUNCTIONS ---
+    function renderLoginPage() {
+      return `
+        <div class="w-full min-h-full flex items-center justify-center p-4" style="background: linear-gradient(135deg, ${config.primary_color} 0%, ${config.secondary_color} 100%);">
+          <div class="w-full max-w-md">
+            <div class="bg-white rounded-2xl shadow-xl p-8 animate-slide-in">
+              <div class="text-center mb-8">
+                <h1 class="text-3xl font-bold mb-2" style="color: ${config.text_color};">${config.app_title}</h1>
+                <p class="text-sm opacity-70">${config.institution_name}</p>
+                <p class="text-sm mt-2 opacity-60">${config.login_subtitle}</p>
+              </div>
+              
+              <div class="mb-6 flex gap-2">
+                <button onclick="switchLoginType('mahasiswa')" id="btn-mhs" class="flex-1 py-2 px-4 rounded-lg font-medium transition" style="background-color: ${config.primary_color}; color: white;">Mahasiswa</button>
+                <button onclick="switchLoginType('admin')" id="btn-admin" class="flex-1 py-2 px-4 rounded-lg font-medium transition border-2" style="border-color: ${config.primary_color}; color: ${config.text_color};">Admin</button>
+              </div>
+
+              <form onsubmit="handleLogin(event)" id="login-form">
+                <div class="mb-4">
+                  <label class="block text-sm font-medium mb-2" id="username-label">NIM</label>
+                  <input type="text" id="username" required class="w-full px-4 py-3 rounded-lg border-2 focus:outline-none transition border-slate-200" placeholder="Masukkan NIM">
+                </div>
+                <div class="mb-6">
+                  <label class="block text-sm font-medium mb-2">Password</label>
+                  <input type="password" id="password" required class="w-full px-4 py-3 rounded-lg border-2 focus:outline-none transition border-slate-200" placeholder="Masukkan password">
+                </div>
+                <button type="submit" class="w-full py-3 px-4 rounded-lg font-semibold text-white transition hover:opacity-90" style="background-color: ${config.primary_color};">Login</button>
+              </form>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderMahasiswaDashboard() {
+      const mahasiswa = currentUser;
+      // Filter data dari appData (hasil fetch)
+      const tagihan = appData.tagihan.filter(t => String(t.mahasiswa_id) === String(mahasiswa.id));
+      const pembayaran = appData.pembayaran.filter(p => String(p.mahasiswa_id) === String(mahasiswa.id));
+      
+      const totalTagihan = tagihan.reduce((sum, t) => sum + t.jumlah, 0);
+      const totalBayar = pembayaran.reduce((sum, p) => sum + p.jumlah, 0);
+      const totalTunggakan = totalTagihan - totalBayar;
+
+      return `
+        <div class="w-full min-h-full bg-slate-50">
+          <div class="w-full px-6 py-4 flex justify-between items-center bg-white shadow-sm">
+            <div>
+              <h1 class="text-xl font-bold">${config.app_title}</h1>
+              <p class="text-sm opacity-60">${config.institution_name}</p>
+            </div>
+            <button onclick="handleLogout()" class="px-4 py-2 rounded-lg font-medium text-white hover:opacity-90" style="background-color: ${config.secondary_color};">Logout</button>
+          </div>
+
+          <div class="max-w-6xl mx-auto p-6">
+            <div class="mb-6 p-6 rounded-xl bg-white shadow-sm animate-slide-in flex items-center gap-4">
+              <div class="w-16 h-16 rounded-full flex items-center justify-center text-2xl font-bold text-white" style="background: linear-gradient(135deg, ${config.primary_color}, ${config.secondary_color});">
+                ${mahasiswa.nama.charAt(0)}
+              </div>
+              <div>
+                <h2 class="text-2xl font-bold">${mahasiswa.nama}</h2>
+                <p class="text-sm opacity-70">NIM: ${mahasiswa.nim || '-'} | Semester ${mahasiswa.semester}</p>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+              <div class="p-6 rounded-xl bg-white shadow-sm animate-slide-in">
+                <p class="text-sm font-medium mb-2 opacity-70">Total Tagihan</p>
+                <p class="text-3xl font-bold" style="color: ${config.primary_color};">${formatRupiah(totalTagihan)}</p>
+              </div>
+              <div class="p-6 rounded-xl bg-white shadow-sm animate-slide-in" style="animation-delay: 0.1s;">
+                <p class="text-sm font-medium mb-2 opacity-70">Sudah Dibayar</p>
+                <p class="text-3xl font-bold text-emerald-500">${formatRupiah(totalBayar)}</p>
+              </div>
+              <div class="p-6 rounded-xl bg-white shadow-sm animate-slide-in" style="animation-delay: 0.2s;">
+                <p class="text-sm font-medium mb-2 opacity-70">Tunggakan</p>
+                <p class="text-3xl font-bold ${totalTunggakan > 0 ? 'text-red-500' : 'text-emerald-500'}">${formatRupiah(totalTunggakan)}</p>
+              </div>
+            </div>
+
+            <div class="p-6 rounded-xl bg-white shadow-sm animate-slide-in" style="animation-delay: 0.3s;">
+              <h3 class="text-xl font-bold mb-4">Histori Pembayaran</h3>
+              ${pembayaran.length === 0 ? `<div class="text-center py-8 opacity-50">Belum ada pembayaran</div>` : `
+                <div class="overflow-x-auto">
+                  <table class="w-full">
+                    <thead class="bg-slate-50 border-b">
+                      <tr>
+                        <th class="text-left py-3 px-4 text-sm font-semibold">Tanggal</th>
+                        <th class="text-left py-3 px-4 text-sm font-semibold">Jenis Tagihan</th>
+                        <th class="text-left py-3 px-4 text-sm font-semibold">Jumlah</th>
+                        <th class="text-left py-3 px-4 text-sm font-semibold">Metode</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${pembayaran.map((p, idx) => {
+                        const tagihanItem = appData.tagihan.find(t => String(t.id) === String(p.tagihan_id));
+                        return `
+                          <tr class="border-b hover:bg-slate-50">
+                            <td class="py-3 px-4">${formatTanggal(p.tanggal)}</td>
+                            <td class="py-3 px-4">${tagihanItem ? tagihanItem.jenis : '-'}</td>
+                            <td class="py-3 px-4 font-semibold text-emerald-600">${formatRupiah(p.jumlah)}</td>
+                            <td class="py-3 px-4">${p.metode}</td>
+                          </tr>`;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              `}
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminDashboard() {
+      const currentMenu = window.adminCurrentMenu || 'dashboard';
+      let content = '';
+      if (currentMenu === 'dashboard') content = renderAdminDashboardContent();
+      else if (currentMenu === 'pembayaran') content = renderAdminPembayaranContent();
+      else content = `<div class="p-6">Menu ini belum tersedia di versi demo ini (Fokus ke Pembayaran & Dashboard)</div>`;
+
+      return `
+        <div class="w-full h-screen flex bg-slate-50 overflow-hidden">
+          <div class="w-64 bg-white shadow-lg flex flex-col h-full">
+            <div class="p-6 border-b">
+              <h1 class="text-lg font-bold">${config.app_title}</h1>
+              <p class="text-xs mt-1 opacity-60">Admin Panel</p>
+            </div>
+            <nav class="p-4 flex-1 overflow-y-auto">
+              <button onclick="switchAdminMenu('dashboard')" class="w-full text-left px-4 py-3 rounded-lg mb-2 font-medium transition ${currentMenu === 'dashboard' ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100'}">📊 Dashboard</button>
+              <button onclick="switchAdminMenu('pembayaran')" class="w-full text-left px-4 py-3 rounded-lg mb-2 font-medium transition ${currentMenu === 'pembayaran' ? 'bg-indigo-600 text-white' : 'hover:bg-slate-100'}">💳 Pembayaran</button>
+            </nav>
+            <div class="p-4 border-t">
+              <button onclick="handleLogout()" class="w-full px-4 py-3 rounded-lg font-medium text-white transition hover:opacity-90" style="background-color: ${config.secondary_color};">Logout</button>
+            </div>
+          </div>
+          <div class="flex-1 overflow-auto p-8 relative">
+            ${content}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminDashboardContent() {
+      const totalMahasiswa = appData.mahasiswa ? appData.mahasiswa.length : 0;
+      const totalTagihan = appData.tagihan.reduce((sum, t) => sum + t.jumlah, 0);
+      const totalPembayaran = appData.pembayaran.reduce((sum, p) => sum + p.jumlah, 0);
+      const totalTunggakan = totalTagihan - totalPembayaran;
+
+      return `
+        <div class="animate-slide-in">
+          <h2 class="text-3xl font-bold mb-6">Dashboard Admin</h2>
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
+            <div class="p-6 rounded-xl bg-white shadow-sm">
+              <p class="text-sm font-medium mb-2 opacity-70">Total Mahasiswa</p>
+              <p class="text-4xl font-bold text-indigo-600">${totalMahasiswa}</p>
+            </div>
+            <div class="p-6 rounded-xl bg-white shadow-sm">
+              <p class="text-sm font-medium mb-2 opacity-70">Total Tagihan</p>
+              <p class="text-2xl font-bold text-indigo-600">${formatRupiah(totalTagihan)}</p>
+            </div>
+            <div class="p-6 rounded-xl bg-white shadow-sm">
+              <p class="text-sm font-medium mb-2 opacity-70">Total Pembayaran</p>
+              <p class="text-2xl font-bold text-emerald-500">${formatRupiah(totalPembayaran)}</p>
+            </div>
+            <div class="p-6 rounded-xl bg-white shadow-sm">
+              <p class="text-sm font-medium mb-2 opacity-70">Total Tunggakan</p>
+              <p class="text-2xl font-bold text-red-500">${formatRupiah(totalTunggakan)}</p>
+            </div>
+          </div>
+
+           <div class="p-6 rounded-xl bg-white shadow-sm">
+            <h3 class="text-xl font-bold mb-4">Ringkasan Per Mahasiswa</h3>
+            <div class="overflow-x-auto">
+              <table class="w-full">
+                <thead class="bg-slate-50 border-b">
+                  <tr>
+                    <th class="text-left py-3 px-4 text-sm">NIM</th>
+                    <th class="text-left py-3 px-4 text-sm">Nama</th>
+                    <th class="text-left py-3 px-4 text-sm">Tagihan</th>
+                    <th class="text-left py-3 px-4 text-sm">Dibayar</th>
+                    <th class="text-left py-3 px-4 text-sm">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${appData.mahasiswa.map((m, idx) => {
+                    const tagihan = appData.tagihan.filter(t => String(t.mahasiswa_id) === String(m.id)).reduce((sum, t) => sum + t.jumlah, 0);
+                    const bayar = appData.pembayaran.filter(p => String(p.mahasiswa_id) === String(m.id)).reduce((sum, p) => sum + p.jumlah, 0);
+                    const tunggakan = tagihan - bayar;
+                    return `
+                      <tr class="border-b hover:bg-slate-50">
+                        <td class="py-3 px-4">${m.nim}</td>
+                        <td class="py-3 px-4 font-medium">${m.nama}</td>
+                        <td class="py-3 px-4">${formatRupiah(tagihan)}</td>
+                        <td class="py-3 px-4 text-emerald-600">${formatRupiah(bayar)}</td>
+                        <td class="py-3 px-4"><span class="status-badge ${tunggakan <= 0 ? 'status-lunas' : 'status-belum'}">${tunggakan <= 0 ? 'Lunas' : 'Belum'}</span></td>
+                      </tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderAdminPembayaranContent() {
+      return `
+        <div class="animate-slide-in">
+          <div class="flex justify-between items-center mb-6">
+            <h2 class="text-3xl font-bold">Input Pembayaran</h2>
+          </div>
+          <div class="mb-6 p-6 rounded-xl bg-white shadow-sm">
+            <h3 class="text-xl font-bold mb-4">Form Pembayaran Baru</h3>
+            <form onsubmit="handleAddPembayaran(event)" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-medium mb-2">Mahasiswa</label>
+                <select id="pembayaran-mahasiswa" required class="w-full px-4 py-3 rounded-lg border-2 border-slate-200">
+                  <option value="">Pilih Mahasiswa</option>
+                  ${appData.mahasiswa.map(m => `<option value="${m.id}">${m.nim} - ${m.nama}</option>`).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-medium mb-2">Jenis Tagihan</label>
+                <select id="pembayaran-tagihan" required class="w-full px-4 py-3 rounded-lg border-2 border-slate-200">
+                  <option value="">Pilih Mahasiswa Dahulu</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-sm font-medium mb-2">Jumlah Bayar</label>
+                <input type="number" id="pembayaran-jumlah" required class="w-full px-4 py-3 rounded-lg border-2 border-slate-200" placeholder="0">
+              </div>
+              <div>
+                <label class="block text-sm font-medium mb-2">Metode Pembayaran</label>
+                <select id="pembayaran-metode" required class="w-full px-4 py-3 rounded-lg border-2 border-slate-200">
+                  <option value="Cash">Cash</option>
+                  <option value="Transfer Bank">Transfer Bank</option>
+                </select>
+              </div>
+              <div class="md:col-span-2">
+                <button type="submit" class="px-6 py-3 rounded-lg font-semibold text-white transition hover:opacity-90" style="background-color: ${config.primary_color};">Simpan & Cetak Invoice</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderInvoice(pembayaranId) {
+      // Cari di appData, bukan sampleData
+      const pembayaran = appData.pembayaran.find(p => String(p.id) === String(pembayaranId));
+      if (!pembayaran) return '';
+
+      const mahasiswa = appData.mahasiswa.find(m => String(m.id) === String(pembayaran.mahasiswa_id));
+      const tagihan = appData.tagihan.find(t => String(t.id) === String(pembayaran.tagihan_id));
+
+      return `
+        <div id="invoice-print" style="width: 210mm; padding: 20mm; font-family: sans-serif;">
+          <div style="text-align: center; border-bottom: 3px solid #667eea; padding-bottom: 15px; margin-bottom: 20px;">
+            <h1 style="font-size: 24px; font-weight: bold; margin:0;">${config.institution_name}</h1>
+            <p>BUKTI PEMBAYARAN</p>
+          </div>
+          <table style="width: 100%; margin-bottom: 20px;">
+             <tr>
+               <td><strong>No:</strong> INV-${pembayaran.id}</td>
+               <td style="text-align: right;"><strong>Tanggal:</strong> ${formatTanggal(pembayaran.tanggal)}</td>
+             </tr>
+             <tr>
+               <td><strong>Nama:</strong> ${mahasiswa ? mahasiswa.nama : '-'}</td>
+               <td style="text-align: right;"><strong>Metode:</strong> ${pembayaran.metode}</td>
+             </tr>
+          </table>
+          <table style="width: 100%; border-collapse: collapse; border: 1px solid #ddd;">
+            <tr style="background: #f8fafc;">
+              <th style="padding: 10px; text-align: left; border: 1px solid #ddd;">Keterangan</th>
+              <th style="padding: 10px; text-align: right; border: 1px solid #ddd;">Jumlah</th>
+            </tr>
+            <tr>
+              <td style="padding: 10px; border: 1px solid #ddd;">${tagihan ? tagihan.jenis : 'Pembayaran'}</td>
+              <td style="padding: 10px; text-align: right; border: 1px solid #ddd;">${formatRupiah(pembayaran.jumlah)}</td>
+            </tr>
+            <tr>
+              <td style="padding: 10px; font-weight: bold; text-align: right; border: 1px solid #ddd;">TOTAL</td>
+              <td style="padding: 10px; font-weight: bold; text-align: right; border: 1px solid #ddd;">${formatRupiah(pembayaran.jumlah)}</td>
+            </tr>
+          </table>
+          <div style="margin-top: 40px; text-align: right;">
+            <p>Petugas,</p>
+            <br><br>
+            <p>( ${currentUser.nama} )</p>
+          </div>
+        </div>
+      `;
+    }
+
+    // --- EVENT HANDLERS ---
+    window.switchLoginType = function(type) {
+      window.currentLoginType = type;
+      const btnMhs = document.getElementById('btn-mhs');
+      const btnAdmin = document.getElementById('btn-admin');
+      const lbl = document.getElementById('username-label');
+      const inp = document.getElementById('username');
+      
+      if(type === 'mahasiswa') {
+        btnMhs.style.backgroundColor = config.primary_color; btnMhs.style.color = 'white'; btnMhs.style.border = 'none';
+        btnAdmin.style.backgroundColor = 'transparent'; btnAdmin.style.color = config.text_color; btnAdmin.style.border = `2px solid ${config.primary_color}`;
+        lbl.innerText = 'NIM'; inp.placeholder = 'Masukkan NIM';
+      } else {
+        btnAdmin.style.backgroundColor = config.primary_color; btnAdmin.style.color = 'white'; btnAdmin.style.border = 'none';
+        btnMhs.style.backgroundColor = 'transparent'; btnMhs.style.color = config.text_color; btnMhs.style.border = `2px solid ${config.primary_color}`;
+        lbl.innerText = 'Username'; inp.placeholder = 'Masukkan Username';
+      }
+    };
+
+    window.handleLogin = async function(event) {
+      event.preventDefault();
+      if(!API_URL || API_URL.includes("GANTI")) { alert("Harap setup URL API Google Apps Script di kodingan dulu!"); return; }
+
+      const u = document.getElementById('username').value;
+      const p = document.getElementById('password').value;
+      const role = window.currentLoginType || 'mahasiswa';
+      
+      setLoading(true);
+      try {
+        const response = await fetch(`${API_URL}?action=login&username=${u}&password=${p}&role=${role}`);
+        const result = await response.json();
+        
+        if (result.status === 'success') {
+          currentUser = result.user;
+          currentRole = result.role;
+          await fetchAppData(); // Ambil data tagihan/pembayaran setelah login
+          render();
+          showToast(`Selamat datang, ${currentUser.nama}`);
+        } else {
+          showToast(result.message, 'error');
+        }
+      } catch (e) {
+        showToast("Gagal terhubung ke server", "error");
+        console.error(e);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.handleLogout = function() {
+      currentUser = null;
+      currentRole = null;
+      appData = { mahasiswa: [], tagihan: [], pembayaran: [] };
+      render();
+    };
+
+    window.switchAdminMenu = function(menu) {
+      window.adminCurrentMenu = menu;
+      render();
+    };
+
+    window.handleAddPembayaran = async function(event) {
+      event.preventDefault();
+      setLoading(true);
+      
+      const mhsId = document.getElementById('pembayaran-mahasiswa').value;
+      const tagihanId = document.getElementById('pembayaran-tagihan').value;
+      const jumlah = document.getElementById('pembayaran-jumlah').value;
+      const metode = document.getElementById('pembayaran-metode').value;
+      const newId = 'P' + Date.now().toString().substr(-6); // Simple ID generator
+
+      const payload = {
+        id: newId,
+        mahasiswa_id: mhsId,
+        tagihan_id: tagihanId,
+        jumlah: jumlah,
+        tanggal: new Date().toISOString(), // Kirim format ISO
+        metode: metode
+      };
+
+      try {
+        await sendPaymentData(payload);
+        showToast("Pembayaran berhasil disimpan!");
+        
+        // Refresh data agar tabel update
+        await fetchAppData();
+        
+        // Print Invoice
+        printInvoice(newId);
+        
+        // Reset form (karena render ulang otomatis terjadi saat fetchAppData selesai, kita switch menu)
+        window.adminCurrentMenu = 'pembayaran';
+        render();
+
+      } catch (e) {
+        showToast("Gagal menyimpan pembayaran", "error");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    window.printInvoice = function(pembayaranId) {
+      const invoiceHTML = renderInvoice(pembayaranId);
+      const win = window.open('', '_blank');
+      win.document.write(`<html><head><title>Invoice</title></head><body>${invoiceHTML}</body></html>`);
+      win.document.close();
+      win.focus();
+      setTimeout(() => win.print(), 500);
+    };
+
+    // Helper Listener untuk Dropdown Tagihan dinamis
+    document.addEventListener('change', function(e) {
+      if (e.target.id === 'pembayaran-mahasiswa') {
+        const mhsId = e.target.value;
+        const tagihanSelect = document.getElementById('pembayaran-tagihan');
+        const listTagihan = appData.tagihan.filter(t => String(t.mahasiswa_id) === String(mhsId));
+        
+        tagihanSelect.innerHTML = '<option value="">Pilih Tagihan</option>';
+        listTagihan.forEach(t => {
+          const opt = document.createElement('option');
+          opt.value = t.id;
+          opt.textContent = `${t.jenis} - Sem ${t.semester} (${formatRupiah(t.jumlah)})`;
+          tagihanSelect.appendChild(opt);
+        });
+      }
+    });
+
+    function render() {
+      const app = document.getElementById('app');
+      if (!currentUser) app.innerHTML = renderLoginPage();
+      else if (currentRole === 'mahasiswa') app.innerHTML = renderMahasiswaDashboard();
+      else app.innerHTML = renderAdminDashboard();
+    }
+
+    // Init
+    window.currentLoginType = 'mahasiswa';
+    render();
+  </script>
+ </body>
+</html>
